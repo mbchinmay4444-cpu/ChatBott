@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>TIPC — Your Mood Companion</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { --bg:#0e1117; --panel:#141926; --border:#22293a; --ink:#e7eaf3; --muted:#a6b0c3; --brand:#5b8cff; --accent:#22cc88; --danger:#ff6b6b; --shadow:0 10px 30px rgba(0,0,0,.25); }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background:var(--bg); color:var(--ink); }
+    .wrap { max-width: 900px; margin: 28px auto; padding: 0 16px; }
+    .header { display:flex; align-items:center; gap:12px; margin-bottom: 18px; }
+    .logo { width:40px; height:40px; border-radius:12px; background:linear-gradient(135deg,var(--brand),#7ea4ff); display:grid; place-items:center; font-weight:800; color:white; box-shadow:var(--shadow); }
+    .title { font-size: 22px; font-weight: 700; letter-spacing:.3px; }
+    .subtitle { color: var(--muted); font-size: 13px; margin-top:2px; }
+    .chat { background:var(--panel); border:1px solid var(--border); border-radius: 16px; padding: 16px; min-height: 56vh; display:flex; flex-direction:column; gap:10px; box-shadow: var(--shadow); }
+    .msg { max-width: 78%; padding: 12px 14px; border-radius: 14px; line-height: 1.55; white-space: pre-wrap; word-wrap: break-word; box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+    .user { align-self:flex-end; background:#1f6feb; }
+    .bot  { align-self:flex-start; background:#162034; border:1px solid #24314a; }
+    .meta { font-size: 12px; color: var(--muted); margin: 2px 4px 6px; }
+    .row { display:flex; gap: 8px; margin-top: 12px; }
+    input[type="text"] { flex:1; padding: 13px 14px; border-radius: 12px; border:1px solid var(--border); background:#0c1322; color:var(--ink); outline:none; }
+    input::placeholder { color:#7e889b; }
+    button { padding: 12px 16px; border-radius: 12px; border:1px solid transparent; background: var(--brand); color:white; cursor:pointer; font-weight:600; }
+    button[disabled] { opacity:.6; cursor:not-allowed; }
+    .chips { margin-top:10px; display:flex; flex-wrap:wrap; gap:8px; }
+    .chip { font-size:12px; padding:8px 10px; border-radius:999px; border:1px solid var(--border); color:var(--muted); cursor:pointer; }
+    .chip:hover { border-color:#2b3650; color:#cbd5f0; }
+    .links { margin-top: 4px; display:flex; gap:10px; flex-wrap: wrap; }
+    .cta { text-decoration:none; padding:11px 12px; background:#0d6efd; border-radius:12px; color:#fff; display:inline-block; font-size: 14px; border:1px solid #2b5cff; }
+    .cta.primary { outline: 2px solid var(--accent); }
+    .note { font-size:12px; color:var(--muted); margin-top: 8px; }
+    .typing { display:inline-block; min-width: 28px; }
+    .dot { display:inline-block; width:6px; height:6px; margin:0 2px; border-radius:50%; background:#7e8cb2; animation: bounce 1.2s infinite; }
+    .dot:nth-child(2){ animation-delay:.2s } .dot:nth-child(3){ animation-delay:.4s }
+    @keyframes bounce{ 0%,80%,100%{ transform:scale(0.6); opacity:.5} 40%{ transform:scale(1); opacity:1 } }
+    @media (max-width:640px){ .msg{max-width:88%} }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div class="logo">T</div>
+      <div>
+        <div class="title">TIPC — Your Mood Companion</div>
+        <div class="subtitle">When Your Mood Speaks, We Listen!!</div>
+      </div>
+    </div>
+
+    <div id="chat" class="chat"></div>
+
+    <div class="row">
+      <input id="msg" type="text" placeholder="Share your mood… e.g., 'I’m tense about exams' or just say 'hello'"/>
+      <button id="send">Send</button>
+    </div>
+
+    <div class="chips" id="chips">
+      <span class="chip" data-text="hello">hello</span>
+      <span class="chip" data-text="I feel anxious today">I feel anxious today</span>
+      <span class="chip" data-text="I’m sad">I’m sad</span>
+      <span class="chip" data-text="I’m happy">I’m happy</span>
+      <span class="chip" data-text="activity">activity</span>
+      <span class="chip" data-text="open music">open music</span>
+    </div>
+
+    <div class="note">Tip: If you’re <b>happy</b>, TIPC will ask whether you want an activity. Say “activity” to see the options.</div>
+  </div>
+
+  <script>
+    // If opened as a file:// fallback to explicit server URL
+    const SERVER_URL = location.protocol.startsWith("http") ? "" : "http://localhost:3000";
+
+    const chat = document.getElementById("chat");
+    const input = document.getElementById("msg");
+    const sendBtn = document.getElementById("send");
+    const chips = document.getElementById("chips");
+
+    let inFlight = false;
+    let awaitingActivityConsent = false; // set when server says awaitActivity: true (happy flow)
+
+    function addBubble(text, who = "bot") {
+      const div = document.createElement("div");
+      div.className = "msg " + (who === "user" ? "user" : "bot");
+      div.textContent = text;
+      chat.appendChild(div);
+      chat.scrollTop = chat.scrollHeight;
+      return div;
+    }
+
+    function addTyping() {
+      const div = document.createElement("div");
+      div.className = "msg bot";
+      div.innerHTML = `<span class="typing"><span class="dot"></span><span class="dot"></span><span class="dot"></span></span>`;
+      chat.appendChild(div);
+      chat.scrollTop = chat.scrollHeight;
+      return div;
+    }
+
+    function addMeta(text) {
+      const m = document.createElement("div");
+      m.className = "meta";
+      m.textContent = text;
+      chat.appendChild(m);
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    function addLinks(html) {
+      const box = document.createElement("div");
+      box.className = "links";
+      box.innerHTML = html;
+      chat.appendChild(box);
+      chat.scrollTop = chat.scrollHeight;
+      return box;
+    }
+
+    function renderOptions(highlight) {
+      // Use your app pages or routes
+      const b = addLinks(`
+        <a class="cta ${highlight==='music' ? 'primary' : ''}" href="./music.html" target="_self" rel="noopener">🎵 Listen to Music</a>
+        <a class="cta ${highlight==='games' ? 'primary' : ''}" href="./games.html" target="_self" rel="noopener">🎮 Play Games</a>
+        <a class="cta ${highlight==='meditation' ? 'primary' : ''}" href="./meditation.html" target="_self" rel="noopener">🧘 Meditate</a>
+      `);
+      return b;
+    }
+
+    function wantsActivityLocal(t="") {
+      t = t.toLowerCase();
+      return ["activity","activities","music","game","games","play","meditate","meditation"].some(k=>t.includes(k));
+    }
+
+    async function streamChat(userText) {
+      if (inFlight) return;
+      inFlight = true; sendBtn.disabled = true;
+
+      addBubble(userText, "user");
+      let botBubble = addTyping();
+
+      // If the server previously asked us to wait for "activity", and the user agreed now,
+      // we can short-circuit: request options from backend (it will return showOptions as well for consistency).
+      // (We still call backend to keep the logics central)
+      const r = await fetch(SERVER_URL + "/chat-stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: userText })
+      }).catch(() => null);
+
+      if (!r || !r.ok || !r.body) {
+        botBubble.textContent = "Error contacting server.";
+        inFlight = false; sendBtn.disabled = false;
+        return;
+      }
+
+      let endPayload = {};
+      let started = false;
+
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let currentEvent = "message";
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const rawLine = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 1);
+
+            const line = rawLine.trim();
+            if (!line) continue;
+
+            if (line.startsWith("event:")) {
+              currentEvent = line.slice(6).trim();
+              continue;
+            }
+
+            if (line.startsWith("data:")) {
+              const json = line.slice(5).trim();
+              if (currentEvent === "end") {
+                try { endPayload = JSON.parse(json); } catch {}
+                // server will close after end; we'll handle below
+              } else {
+                // normal streamed text
+                try {
+                  const evt = JSON.parse(json);
+                  if (evt.text != null) {
+                    if (!started) { botBubble.textContent = ""; started = true; }
+                    botBubble.textContent += evt.text; // spacing preserved from server
+                    chat.scrollTop = chat.scrollHeight;
+                  }
+                } catch {}
+              }
+            }
+          }
+        }
+      } catch (e) {
+        botBubble.textContent = "Network interrupted.";
+      }
+
+      // Handle server instructions after stream finishes
+      handleEndPayload(endPayload);
+
+      inFlight = false; sendBtn.disabled = false;
+    }
+
+    function handleEndPayload(p = {}) {
+      if (!p) return;
+
+      // If server says "awaitActivity", set flag so we only show options after user asks
+      if (p.awaitActivity) {
+        awaitingActivityConsent = true;
+        addMeta("TIPC is waiting to know if you want an activity. Type “activity” to see options.");
+      } else {
+        awaitingActivityConsent = false;
+      }
+
+      // Show options now if asked
+      if (p.showOptions) {
+        renderOptions(p.activity); // highlight if provided (music/games/meditation)
+      }
+    }
+
+    function send() {
+      const text = input.value.trim();
+      if (!text) return;
+
+      // If TIPC asked “activity or keep talking?” and user now asks for activity,
+      // we just proceed (backend will return showOptions: true)
+      if (awaitingActivityConsent && wantsActivityLocal(text)) {
+        awaitingActivityConsent = false;
+      }
+
+      input.value = "";
+      streamChat(text);
+    }
+
+    // UI events
+    sendBtn.addEventListener("click", send);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+    chips.addEventListener("click", (e) => {
+      const el = e.target.closest(".chip");
+      if (!el) return;
+      input.value = el.dataset.text || "";
+      send();
+    });
+
+    // Greet on load (optional)
+    (function firstHello(){
+      const bot = addBubble("👋 Hello! I’m TIPC, your mood companion. How are you feeling today?", "bot");
+    })();
+  </script>
+</body>
+</html>
